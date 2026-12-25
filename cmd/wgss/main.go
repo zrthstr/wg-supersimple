@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 
@@ -316,6 +317,9 @@ func runDown(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateIface(cfg.Interface); err != nil {
+		return err
+	}
 	if err := wgQuick("down", cfg.Interface); err != nil {
 		return err
 	}
@@ -435,12 +439,23 @@ func loadMinimal(args []string) (config.Config, error) {
 // confDir is where interface configs are written. Overridable for tests/dev.
 var confDir = "/etc/wireguard"
 
-func writeConf(iface, conf string) (string, error) {
+// ifaceRE matches the interface names wg-quick accepts:
+// 1–15 chars from [A-Za-z0-9_=+.-]. (See wg-quick's own check.)
+var ifaceRE = regexp.MustCompile(`^[a-zA-Z0-9_=+.-]{1,15}$`)
+
+func validateIface(iface string) error {
 	if iface == "" {
-		return "", fmt.Errorf("no interface name set")
+		return fmt.Errorf("no interface name set")
 	}
-	if strings.ContainsAny(iface, "/ \t") {
-		return "", fmt.Errorf("invalid interface name %q", iface)
+	if !ifaceRE.MatchString(iface) {
+		return fmt.Errorf("invalid interface name %q: must be 1-15 chars of [A-Za-z0-9_=+.-] (wg-quick rule)", iface)
+	}
+	return nil
+}
+
+func writeConf(iface, conf string) (string, error) {
+	if err := validateIface(iface); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(confDir, 0o700); err != nil {
 		return "", fmt.Errorf("creating %s: %w", confDir, err)

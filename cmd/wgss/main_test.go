@@ -2,6 +2,21 @@ package main
 
 import "testing"
 
+func TestValidateIface(t *testing.T) {
+	ok := []string{"wg0", "wg-pia", "wg_1", "a", "abcdefghijklmno"} // 15 chars
+	for _, s := range ok {
+		if err := validateIface(s); err != nil {
+			t.Errorf("validateIface(%q) = %v, want nil", s, err)
+		}
+	}
+	bad := []string{"", "abcdefghijklmnop", "wg 0", "wg/0", "wg:0", "wg0\n", "dé"}
+	for _, s := range bad {
+		if err := validateIface(s); err == nil {
+			t.Errorf("validateIface(%q) = nil, want error", s)
+		}
+	}
+}
+
 func TestRegionStateRoundTrip(t *testing.T) {
 	stateDir = t.TempDir()
 	if got := readRegion("wg0"); got != "" {
