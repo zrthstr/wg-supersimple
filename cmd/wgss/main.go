@@ -25,13 +25,29 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"github.com/zrthstr/wg-supersimple/internal/config"
 	"github.com/zrthstr/wg-supersimple/internal/pia"
 )
 
-var version = "dev" // overridden at build time via -ldflags "-X main.version=..."
+// version is set by the release workflow via -ldflags "-X main.version=...".
+// For a plain `go install module@vX`, ldflags don't apply, so we fall back to
+// the module version recorded in the build info.
+var version = "dev"
+
+func resolveVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if v := bi.Main.Version; v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return version
+}
 
 func main() {
 	cmd := "status"
@@ -57,7 +73,7 @@ func main() {
 	case "config":
 		err = runConfig(args)
 	case "version", "-v", "--version":
-		fmt.Println("wgss", version)
+		fmt.Println("wgss", resolveVersion())
 	case "help", "-h", "--help":
 		usage(os.Stdout)
 	default:
@@ -356,5 +372,5 @@ common flags:
 the API token is read from (in order): $WG_SUPERSIMPLE_TOKEN,
 $WG_SUPERSIMPLE_TOKEN_FILE, --token-file, or token_file in the config.
 It is never written to the config file, argv, or logs.
-`, version)
+`, resolveVersion())
 }

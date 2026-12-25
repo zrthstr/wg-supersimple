@@ -1,0 +1,20 @@
+name: ci
+
+# Build and test on every push / PR. Fully hermetic: the tests use an
+# in-process mock HTTP server, so no API endpoint or token is ever needed.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go build ./cmd/wgss
