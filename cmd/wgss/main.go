@@ -399,7 +399,7 @@ func runRegions(args []string) error {
 func runConfig(args []string) error {
 	fs := flag.NewFlagSet("config", flag.ExitOnError)
 	var path string
-	fs.StringVar(&path, "path", "", "where to write the config (default: ~/.config/wg-supersimple/config.toml)")
+	fs.StringVar(&path, "path", "", "where to write the config (default: /etc/wg-supersimple/config.toml as root, else ~/.config/wg-supersimple/config.toml)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

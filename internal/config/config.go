@@ -130,9 +130,14 @@ func FoundPath() string {
 	return ""
 }
 
-// ScaffoldTarget is where `wgss config` writes a new config when none exists:
-// the user config dir, falling back to the current directory.
+// ScaffoldTarget is where `wgss config` writes a new config when none exists.
+// Run as root (the usual case, since applying needs root) it targets the
+// system path so a later `sudo wgss up` finds it; otherwise the user config
+// dir, falling back to the current directory.
 func ScaffoldTarget() string {
+	if os.Geteuid() == 0 {
+		return "/etc/wg-supersimple/config.toml"
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(home, ".config", "wg-supersimple", "config.toml")
 	}
