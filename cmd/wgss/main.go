@@ -68,8 +68,8 @@ func main() {
 		err = runDown(args)
 	case "status":
 		err = runStatus(args)
-	case "list":
-		err = runList(args)
+	case "regions", "list":
+		err = runRegions(args)
 	case "config":
 		err = runConfig(args)
 	case "version", "-v", "--version":
@@ -252,24 +252,48 @@ func runStatus(args []string) error {
 	return nil
 }
 
-func runList(args []string) error {
-	cfg, err := loadMinimal(args)
+func runRegions(args []string) error {
+	fs := flag.NewFlagSet("regions", flag.ExitOnError)
+	var cf commonFlags
+	registerCommon(fs, &cf)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := cf.resolve(); err != nil {
+		return err
+	}
+	client, err := pia.New(cf.cfg.APIURL, cf.cfg.WANIP)
 	if err != nil {
 		return err
 	}
-	if len(cfg.Regions) == 0 {
-		fmt.Println("No regions configured. The API has no confirmed list endpoint;")
-		fmt.Println("add a `regions = \"a, b, c\"` line to your config (ask your API operator")
-		fmt.Println("for valid strings). Known-good example: de_germany-so")
+	regions, err := client.Regions(context.Background(), cf.token)
+	if err != nil {
+		return err
+	}
+	if len(regions) == 0 {
+		fmt.Println("the API returned no regions")
 		return nil
 	}
-	for _, r := range cfg.Regions {
-		if r == cfg.Region {
-			fmt.Printf("* %s\n", r) // current default
-		} else {
-			fmt.Printf("  %s\n", r)
+	// marker | id | country | name | flags
+	for _, r := range regions {
+		marker := " "
+		if r.ID == cf.cfg.Region {
+			marker = "*" // current default
 		}
+		var flags []string
+		if r.PortForward {
+			flags = append(flags, "port-forward")
+		}
+		if r.Geo {
+			flags = append(flags, "geo")
+		}
+		extra := ""
+		if len(flags) > 0 {
+			extra = "  [" + strings.Join(flags, ",") + "]"
+		}
+		fmt.Printf("%s %-22s %-3s %s%s\n", marker, r.ID, r.Country, r.Name, extra)
 	}
+	fmt.Printf("\n%d regions (* = current default; set with --region or `region` in config)\n", len(regions))
 	return nil
 }
 
@@ -360,7 +384,7 @@ usage:
   wgss refresh [flags]    re-mint and re-apply (configs are short-lived)
   wgss down    [flags]    bring the interface down
   wgss status  [flags]    show interface state
-  wgss list    [flags]    list known region strings
+  wgss regions [flags]    list selectable regions from the API (alias: list)
   wgss print   [flags]    mint and print the config; apply nothing
   wgss config            create a starter config if none exists
   wgss version

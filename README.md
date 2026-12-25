@@ -29,8 +29,11 @@ Copy the anonymous example and set your real endpoint:
 
 ```sh
 sudo install -D -m 600 /dev/stdin /etc/wg-supersimple/config.toml < config.example.toml
-sudo $EDITOR /etc/wg-supersimple/config.toml   # set api_url (and region)
+sudo $EDITOR /etc/wg-supersimple/config.toml   # set api_url (the base, e.g. https://host/wg) and region
 ```
+
+`api_url` is the API **base** (e.g. `https://host/wg`); the tool appends
+`/v1/stateless/configs` and `/v1/pia/regions` itself.
 
 `config.example.toml` is committed and contains **no secrets and no private
 hostnames** — just placeholders. Your real `config.toml` is git-ignored.
@@ -61,17 +64,33 @@ sudo wgss up --region de_germany-so
 sudo wgss refresh                 # re-mint and re-apply (configs are short-lived)
 sudo wgss down                    # tear the interface down
 wgss status                       # show interface state
-wgss list                         # list known region strings
-wgss print --region de_germany-so # mint and print the config, apply nothing
+wgss regions                      # list selectable regions from the API
+wgss print --region de_germany-so # mint and print the config to stdout, apply NOTHING
 wgss config                       # create a starter config if none exists
+```
+
+### Just print a config (don't apply)
+
+`wgss print` mints a fresh config and writes it to stdout without touching
+`/etc/wireguard` or any interface — handy for inspection or piping:
+
+```sh
+wgss print --region de_germany-so > wg0.conf     # save it yourself
+wgss print --no-dns                               # without the DNS= line
 ```
 
 ### Regions / locations
 
-The region is just a string sent to the API (e.g. `de_germany-so`). Set a default
-in the config and override per run with `--region`. There is no confirmed
-"list all regions" endpoint; put the strings your operator gives you in a
-`regions = "a, b, c"` line and `wgss list` will show them.
+`wgss regions` fetches the selectable regions live from the API
+(`GET <api_url>/v1/pia/regions`, needs your token) and marks your current
+default with `*`. Pick an `id` and pass it with `--region`, or set `region` in
+the config. (`wgss list` is an alias.)
+
+```
+* de_germany-so          DE  Germany Streaming Optimized
+  swiss                  CH  Switzerland  [port-forward]
+  ...
+```
 
 ### First run
 

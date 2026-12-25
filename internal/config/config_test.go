@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 )
 
@@ -11,10 +10,9 @@ func TestLoadParses(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
 	body := `# comment
-api_url = "https://api.example.com/x"
+api_url = "https://api.example.com/wg"
 interface = wg3   # inline comment
 region = 'de_germany-so'
-regions = "a, b  c,,d"
 wan_ip = 1.2.3.4
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -24,7 +22,7 @@ wan_ip = 1.2.3.4
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.APIURL != "https://api.example.com/x" {
+	if cfg.APIURL != "https://api.example.com/wg" {
 		t.Errorf("APIURL = %q", cfg.APIURL)
 	}
 	if cfg.Interface != "wg3" {
@@ -35,9 +33,6 @@ wan_ip = 1.2.3.4
 	}
 	if cfg.WANIP != "1.2.3.4" {
 		t.Errorf("WANIP = %q", cfg.WANIP)
-	}
-	if want := []string{"a", "b", "c", "d"}; !reflect.DeepEqual(cfg.Regions, want) {
-		t.Errorf("Regions = %#v, want %#v", cfg.Regions, want)
 	}
 }
 
@@ -68,7 +63,7 @@ func TestScaffoldAnonymous(t *testing.T) {
 		t.Fatalf("scaffolded config does not parse: %v", err)
 	}
 	// Must be a placeholder, never a real host.
-	if cfg.APIURL != "https://your-wg-api.example.com/wg/v1/stateless/configs" {
+	if cfg.APIURL != "https://your-wg-api.example.com/wg" {
 		t.Errorf("scaffold api_url not a placeholder: %q", cfg.APIURL)
 	}
 	if err := Scaffold(path); err == nil {

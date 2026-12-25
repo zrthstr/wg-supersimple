@@ -10,17 +10,15 @@
 # $WG_SUPERSIMPLE_TOKEN, $WG_SUPERSIMPLE_TOKEN_FILE, --token-file, or token_file
 # below — never written here if you intend to commit it.
 
-# Full endpoint that mints a fresh wg-quick config.
-api_url = "https://your-wg-api.example.com/wg/v1/stateless/configs"
+# API base URL. The tool appends /v1/stateless/configs and /v1/pia/regions.
+api_url = "https://your-wg-api.example.com/wg"
 
 # WireGuard interface name (also the <name>.conf basename under /etc/wireguard).
 interface = "wg0"
 
 # Default region string sent to the API. Override per-run with --region.
+# Discover valid values with: wgss regions
 region = "de_germany-so"
-
-# Optional: known-good region strings, shown by `wgss list`.
-# regions = "de_germany-so"
 
 # Optional: path to a file containing the bearer token. Prefer an env var.
 # token_file = "/etc/wg-supersimple/token"

@@ -20,8 +20,9 @@ import (
 // intentionally NOT part of this struct: it is resolved separately at
 // runtime from the environment or a file, so it is never committed.
 type Config struct {
-	// APIURL is the full endpoint that mints a fresh wg config, e.g.
-	// https://your-wg-api.example.com/wg/v1/stateless/configs
+	// APIURL is the API base, e.g. https://your-wg-api.example.com/wg
+	// The tool appends /v1/stateless/configs and /v1/pia/regions itself.
+	// A full endpoint path is tolerated and trimmed back to the base.
 	APIURL string
 	// Interface is the WireGuard interface name (and conf basename), e.g. wg0.
 	Interface string
@@ -34,10 +35,6 @@ type Config struct {
 	// Use it when re-minting while a tunnel is already up, to keep the API
 	// call from being trapped inside the tunnel. Empty = OS default routing.
 	WANIP string
-	// Regions is an optional, operator-provided list of valid region strings,
-	// shown by `wgss list`. The API has no confirmed list endpoint, so this is
-	// purely informational.
-	Regions []string
 }
 
 // Default returns a Config pre-filled with sensible defaults.
@@ -107,8 +104,6 @@ func Load(path string) (Config, error) {
 			cfg.TokenFile = val
 		case "wan_ip":
 			cfg.WANIP = val
-		case "regions":
-			cfg.Regions = splitList(val)
 		default:
 			return cfg, fmt.Errorf("%s:%d: unknown key %q", path, line, key)
 		}
@@ -152,17 +147,6 @@ func Scaffold(path string) error {
 	return os.WriteFile(path, []byte(Template), 0o600)
 }
 
-func splitList(s string) []string {
-	f := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
-	out := f[:0]
-	for _, v := range f {
-		if v = strings.TrimSpace(v); v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 func unquote(s string) string {
 	if len(s) >= 2 {
 		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
@@ -183,17 +167,15 @@ const Template = `# wg-supersimple config — fill in your real api_url below.
 # This file holds NO secrets. The API bearer token is supplied at runtime via
 # $WG_SUPERSIMPLE_TOKEN, $WG_SUPERSIMPLE_TOKEN_FILE, --token-file, or token_file.
 
-# Full endpoint that mints a fresh wg-quick config.
-api_url = "https://your-wg-api.example.com/wg/v1/stateless/configs"
+# API base URL. The tool appends /v1/stateless/configs and /v1/pia/regions.
+api_url = "https://your-wg-api.example.com/wg"
 
 # WireGuard interface name (also the <name>.conf basename under /etc/wireguard).
 interface = "wg0"
 
 # Default region string sent to the API. Override per-run with --region.
+# Discover valid values with: wgss regions
 region = "de_germany-so"
-
-# Optional: known-good region strings, shown by ` + "`wgss list`" + `.
-# regions = "de_germany-so"
 
 # Optional: path to a file containing the bearer token. Prefer an env var.
 # token_file = "/etc/wg-supersimple/token"
