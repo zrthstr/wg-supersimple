@@ -1,0 +1,360 @@
+// Command wgss (wg-supersimple) is a tiny wg-quick-style tool that mints a
+// fresh WireGuard config from a web API and applies it.
+//
+// It does the minimum: fetch a ready-to-use wg-quick config from the API,
+// validate it, write it to /etc/wireguard/<iface>.conf, and hand the actual
+// interface bring-up/tear-down to the system wg-quick.
+//
+// Usage:
+//
+//	wgss                      show status (same as `wgss status`)
+//	wgss up      [--region R] mint a fresh config and bring the interface up
+//	wgss refresh [--region R] re-mint and re-apply (configs are short-lived)
+//	wgss down                 bring the interface down
+//	wgss status               show interface state
+//	wgss list                 list known region strings
+//	wgss print   [--region R] mint and print the config; apply nothing
+//	wgss config               create a starter config if none exists
+//	wgss version
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/zrthstr/wg-supersimple/internal/config"
+	"github.com/zrthstr/wg-supersimple/internal/pia"
+)
+
+var version = "dev" // overridden at build time via -ldflags "-X main.version=..."
+
+func main() {
+	cmd := "status"
+	var args []string
+	if len(os.Args) >= 2 {
+		cmd, args = os.Args[1], os.Args[2:]
+	}
+
+	var err error
+	switch cmd {
+	case "up":
+		err = run(args, true, true)
+	case "print":
+		err = run(args, false, false)
+	case "refresh":
+		err = run(args, true, true)
+	case "down":
+		err = runDown(args)
+	case "status":
+		err = runStatus(args)
+	case "list":
+		err = runList(args)
+	case "config":
+		err = runConfig(args)
+	case "version", "-v", "--version":
+		fmt.Println("wgss", version)
+	case "help", "-h", "--help":
+		usage(os.Stdout)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", cmd)
+		usage(os.Stderr)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wgss: error:", err)
+		os.Exit(1)
+	}
+}
+
+// commonFlags defines flags shared across minting commands.
+type commonFlags struct {
+	configPath string
+	apiURL     string
+	iface      string
+	region     string
+	tokenFile  string
+	wanIP      string
+	noDNS      bool
+	cfg        config.Config
+	token      string
+}
+
+func registerCommon(fs *flag.FlagSet, cf *commonFlags) {
+	fs.StringVar(&cf.configPath, "config", "", "path to config file (default search: ./config.toml, ~/.config/wg-supersimple/config.toml, /etc/wg-supersimple/config.toml)")
+	fs.StringVar(&cf.apiURL, "api-url", "", "override api_url from config")
+	fs.StringVar(&cf.iface, "interface", "", "override interface name from config")
+	fs.StringVar(&cf.region, "region", "", "region to request (override config)")
+	fs.StringVar(&cf.tokenFile, "token-file", "", "file containing the API bearer token")
+	fs.StringVar(&cf.wanIP, "wan-ip", "", "bind API requests to this source IP (for re-minting while a tunnel is up)")
+	fs.BoolVar(&cf.noDNS, "no-dns", false, "strip DNS= lines from the minted config")
+}
+
+// resolve loads config, merges flag overrides, and resolves the token.
+func (cf *commonFlags) resolve() error {
+	cfg, err := config.Load(cf.configPath)
+	if err != nil {
+		return err
+	}
+	if cf.apiURL != "" {
+		cfg.APIURL = cf.apiURL
+	}
+	if cf.iface != "" {
+		cfg.Interface = cf.iface
+	}
+	if cf.region != "" {
+		cfg.Region = cf.region
+	}
+	if cf.tokenFile != "" {
+		cfg.TokenFile = cf.tokenFile
+	}
+	if cf.wanIP != "" {
+		cfg.WANIP = cf.wanIP
+	}
+	cf.cfg = cfg
+
+	tok, err := resolveToken(cfg.TokenFile)
+	if err != nil {
+		return err
+	}
+	cf.token = tok
+	return nil
+}
+
+// resolveToken finds the bearer token without ever logging it.
+// Precedence: WG_SUPERSIMPLE_TOKEN env > WG_SUPERSIMPLE_TOKEN_FILE env > token_file config.
+func resolveToken(configTokenFile string) (string, error) {
+	if t := strings.TrimSpace(os.Getenv("WG_SUPERSIMPLE_TOKEN")); t != "" {
+		return t, nil
+	}
+	path := os.Getenv("WG_SUPERSIMPLE_TOKEN_FILE")
+	if path == "" {
+		path = configTokenFile
+	}
+	if path == "" {
+		return "", nil // caller produces a helpful "no token" error
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("reading token file: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func (cf *commonFlags) mint() (string, error) {
+	client, err := pia.New(cf.cfg.APIURL, cf.cfg.WANIP)
+	if err != nil {
+		return "", err
+	}
+	conf, err := client.Mint(context.Background(), cf.cfg.Region, cf.token)
+	if err != nil {
+		return "", err
+	}
+	if cf.noDNS {
+		conf = pia.StripDNS(conf)
+	}
+	return conf, nil
+}
+
+// run handles `up`, `refresh`, and `print`. write/bringUp are both false for print.
+func run(args []string, write, bringUp bool) error {
+	fs := flag.NewFlagSet("up", flag.ExitOnError)
+	var cf commonFlags
+	registerCommon(fs, &cf)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := cf.resolve(); err != nil {
+		return err
+	}
+
+	conf, err := cf.mint()
+	if err != nil {
+		return err
+	}
+
+	if !write {
+		fmt.Print(conf)
+		if !strings.HasSuffix(conf, "\n") {
+			fmt.Println()
+		}
+		return nil
+	}
+
+	path, err := writeConf(cf.cfg.Interface, conf)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("minted fresh config for region %q -> %s\n", cf.cfg.Region, path)
+
+	if bringUp {
+		// If the interface is already up, wg-quick up fails; take it down first.
+		_ = wgQuick("down", cf.cfg.Interface) // best effort
+		if err := wgQuick("up", cf.cfg.Interface); err != nil {
+			return err
+		}
+		fmt.Printf("interface %s is up\n", cf.cfg.Interface)
+	}
+	return nil
+}
+
+func runDown(args []string) error {
+	cfg, err := loadMinimal(args)
+	if err != nil {
+		return err
+	}
+	if err := wgQuick("down", cfg.Interface); err != nil {
+		return err
+	}
+	fmt.Printf("interface %s is down\n", cfg.Interface)
+	return nil
+}
+
+func runStatus(args []string) error {
+	cfg, err := loadMinimal(args)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("interface: %s\n", cfg.Interface)
+	if p := config.FoundPath(); p != "" {
+		fmt.Printf("config:    %s\n", p)
+	} else {
+		fmt.Printf("config:    (none found — run `wgss config`)\n")
+	}
+	// `wg show <iface>` exits non-zero if the interface is absent/down.
+	out, err := exec.Command("wg", "show", cfg.Interface).CombinedOutput()
+	if err != nil {
+		fmt.Printf("state:     down\n")
+		return nil
+	}
+	fmt.Printf("state:     up\n\n%s", out)
+	return nil
+}
+
+func runList(args []string) error {
+	cfg, err := loadMinimal(args)
+	if err != nil {
+		return err
+	}
+	if len(cfg.Regions) == 0 {
+		fmt.Println("No regions configured. The API has no confirmed list endpoint;")
+		fmt.Println("add a `regions = \"a, b, c\"` line to your config (ask your API operator")
+		fmt.Println("for valid strings). Known-good example: de_germany-so")
+		return nil
+	}
+	for _, r := range cfg.Regions {
+		if r == cfg.Region {
+			fmt.Printf("* %s\n", r) // current default
+		} else {
+			fmt.Printf("  %s\n", r)
+		}
+	}
+	return nil
+}
+
+func runConfig(args []string) error {
+	fs := flag.NewFlagSet("config", flag.ExitOnError)
+	var path string
+	fs.StringVar(&path, "path", "", "where to write the config (default: ~/.config/wg-supersimple/config.toml)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if existing := config.FoundPath(); existing != "" {
+		fmt.Printf("config already present: %s\n", existing)
+		return nil
+	}
+	if path == "" {
+		path = config.ScaffoldTarget()
+	}
+	if err := config.Scaffold(path); err != nil {
+		return err
+	}
+	fmt.Printf("wrote starter config: %s\nedit it to set api_url, then add your token via $WG_SUPERSIMPLE_TOKEN or token_file.\n", path)
+	return nil
+}
+
+// loadMinimal parses just --config/--interface for non-minting commands.
+func loadMinimal(args []string) (config.Config, error) {
+	fs := flag.NewFlagSet("", flag.ExitOnError)
+	var configPath, iface string
+	fs.StringVar(&configPath, "config", "", "path to config file")
+	fs.StringVar(&iface, "interface", "", "override interface name from config")
+	if err := fs.Parse(args); err != nil {
+		return config.Config{}, err
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return cfg, err
+	}
+	if iface != "" {
+		cfg.Interface = iface
+	}
+	return cfg, nil
+}
+
+// confDir is where interface configs are written. Overridable for tests/dev.
+var confDir = "/etc/wireguard"
+
+func writeConf(iface, conf string) (string, error) {
+	if iface == "" {
+		return "", fmt.Errorf("no interface name set")
+	}
+	if strings.ContainsAny(iface, "/ \t") {
+		return "", fmt.Errorf("invalid interface name %q", iface)
+	}
+	if err := os.MkdirAll(confDir, 0o700); err != nil {
+		return "", fmt.Errorf("creating %s: %w", confDir, err)
+	}
+	path := filepath.Join(confDir, iface+".conf")
+	if !strings.HasSuffix(conf, "\n") {
+		conf += "\n"
+	}
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		return "", fmt.Errorf("writing %s (need root?): %w", path, err)
+	}
+	return path, nil
+}
+
+func wgQuick(action, iface string) error {
+	cmd := exec.Command("wg-quick", action, iface)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("wg-quick %s %s failed (need root?): %w", action, iface, err)
+	}
+	return nil
+}
+
+func usage(w *os.File) {
+	fmt.Fprintf(w, `wgss %s — mint a fresh WireGuard config from the web API and apply it
+
+usage:
+  wgss                    show status (same as "wgss status")
+  wgss up      [flags]    mint a fresh config and bring the interface up
+  wgss refresh [flags]    re-mint and re-apply (configs are short-lived)
+  wgss down    [flags]    bring the interface down
+  wgss status  [flags]    show interface state
+  wgss list    [flags]    list known region strings
+  wgss print   [flags]    mint and print the config; apply nothing
+  wgss config            create a starter config if none exists
+  wgss version
+
+common flags:
+  --config PATH       config file (default search: ./config.toml,
+                      ~/.config/wg-supersimple/config.toml, /etc/wg-supersimple/config.toml)
+  --region R          region to request, e.g. de_germany-so
+  --interface NAME    WireGuard interface name (default wg0)
+  --api-url URL       override api_url
+  --token-file PATH   file holding the API bearer token
+  --wan-ip IP         bind API requests to this source IP (re-mint while tunnel is up)
+  --no-dns            strip DNS= lines from the minted config
+
+the API token is read from (in order): $WG_SUPERSIMPLE_TOKEN,
+$WG_SUPERSIMPLE_TOKEN_FILE, --token-file, or token_file in the config.
+It is never written to the config file, argv, or logs.
+`, version)
+}

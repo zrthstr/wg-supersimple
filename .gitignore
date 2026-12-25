@@ -1,0 +1,13 @@
+# Real config may contain the private api_url / token path — never commit it.
+/config.toml
+
+# Secrets
+*.token
+token
+
+# Built binary
+/wg-supersimple
+/dist/
+
+# WireGuard configs (should never land here)
+*.conf

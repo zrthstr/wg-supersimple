@@ -1,0 +1,107 @@
+# wg-supersimple
+
+A tiny `wg-quick`-style tool that **mints a fresh WireGuard config from a web API
+and applies it**. It fetches a ready-to-use config for a chosen region, validates
+it, writes `/etc/wireguard/<iface>.conf`, and lets the system `wg-quick` do the
+actual interface bring-up.
+
+No daemon, no state, no heavy dependencies — stdlib Go only.
+
+## Install
+
+With a Go toolchain (simplest):
+
+```sh
+go install github.com/zrthstr/wg-supersimple/cmd/wgss@latest
+```
+
+This installs a binary named `wgss` into `$(go env GOPATH)/bin` (usually
+`~/go/bin`). Add that to your `PATH`, or copy it to `/usr/local/bin`.
+
+No Go? Grab a prebuilt binary from the [Releases](https://github.com/zrthstr/wg-supersimple/releases)
+page (published on each tag by CI).
+
+Requires `wireguard-tools` (`wg`, `wg-quick`) installed, and root to apply configs.
+
+## Configure
+
+Copy the anonymous example and set your real endpoint:
+
+```sh
+sudo install -D -m 600 /dev/stdin /etc/wg-supersimple/config.toml < config.example.toml
+sudo $EDITOR /etc/wg-supersimple/config.toml   # set api_url (and region)
+```
+
+`config.example.toml` is committed and contains **no secrets and no private
+hostnames** — just placeholders. Your real `config.toml` is git-ignored.
+
+### The API token
+
+The token is **never** stored in the committed config. Supply it at runtime, in
+precedence order:
+
+1. `WG_SUPERSIMPLE_TOKEN` — the token value directly in the environment
+2. `WG_SUPERSIMPLE_TOKEN_FILE` — path to a file holding the token
+3. `--token-file PATH`
+4. `token_file = "..."` in the config
+
+```sh
+sudo install -D -m 600 /path/to/your.token /etc/wg-supersimple/token
+echo 'token_file = "/etc/wg-supersimple/token"' | sudo tee -a /etc/wg-supersimple/config.toml
+```
+
+The token is never written to argv, logs, or error messages.
+
+## Use
+
+```sh
+wgss                              # status (same as `wgss status`)
+sudo wgss up                      # mint for the configured region, bring up
+sudo wgss up --region de_germany-so
+sudo wgss refresh                 # re-mint and re-apply (configs are short-lived)
+sudo wgss down                    # tear the interface down
+wgss status                       # show interface state
+wgss list                         # list known region strings
+wgss print --region de_germany-so # mint and print the config, apply nothing
+wgss config                       # create a starter config if none exists
+```
+
+### Regions / locations
+
+The region is just a string sent to the API (e.g. `de_germany-so`). Set a default
+in the config and override per run with `--region`. There is no confirmed
+"list all regions" endpoint; put the strings your operator gives you in a
+`regions = "a, b, c"` line and `wgss list` will show them.
+
+### First run
+
+```sh
+wgss config          # writes ~/.config/wg-supersimple/config.toml if none exists
+$EDITOR ~/.config/wg-supersimple/config.toml   # set api_url
+export WG_SUPERSIMPLE_TOKEN=...                 # or use a token_file
+sudo -E wgss up      # -E so sudo keeps the token env var
+```
+
+## Notes / gotchas
+
+- **Short-lived configs.** The API re-mints frequently; use `refresh` rather than
+  caching a config for long.
+- **Re-minting while a tunnel is up.** If the box's default route is already a VPN,
+  the API call can get trapped in the tunnel. Set `wan_ip` (or `--wan-ip`) to your
+  WAN source IP to bind the request to the real uplink.
+- **DNS.** The minted config may include `DNS=`, which `wg-quick` applies via
+  `resolvconf`/`resolvectl`. If you manage `/etc/resolv.conf` yourself, pass
+  `--no-dns` to strip it.
+- **Nested WireGuard (WG-over-WG).** `wg-quick`'s auto-MTU (1420) is too big through
+  a second tunnel; set `MTU = 1280` in the config if you nest tunnels.
+
+## Development
+
+```sh
+go test ./...
+go build ./cmd/wgss
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
