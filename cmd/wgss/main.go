@@ -209,7 +209,8 @@ func run(args []string, write, bringUp bool) error {
 
 	if bringUp {
 		// If the interface is already up, wg-quick up fails; take it down first.
-		_ = wgQuick("down", cf.cfg.Interface) // best effort
+		// Quiet: a "not a WireGuard interface" message here is expected and noise.
+		_ = wgQuickQuiet("down", cf.cfg.Interface)
 		if err := wgQuick("up", cf.cfg.Interface); err != nil {
 			return err
 		}
@@ -343,6 +344,11 @@ func wgQuick(action, iface string) error {
 		return fmt.Errorf("wg-quick %s %s failed (need root?): %w", action, iface, err)
 	}
 	return nil
+}
+
+// wgQuickQuiet runs wg-quick discarding its output; used for best-effort steps.
+func wgQuickQuiet(action, iface string) error {
+	return exec.Command("wg-quick", action, iface).Run()
 }
 
 func usage(w *os.File) {
