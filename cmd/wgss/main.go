@@ -9,10 +9,11 @@
 //
 //	wgss                      show status (same as `wgss status`)
 //	wgss up      [--region R] mint a fresh config and bring the interface up
-//	wgss refresh [--region R] re-mint and re-apply (configs are short-lived)
+//	wgss refresh [--region R] re-mint and re-apply the same region
+//	wgss next    [--all|--random] switch to another region and apply
 //	wgss down                 bring the interface down
 //	wgss status               show interface state
-//	wgss list                 list known region strings
+//	wgss regions              list selectable regions from the API (alias: list)
 //	wgss print   [--region R] mint and print the config; apply nothing
 //	wgss config               create a starter config if none exists
 //	wgss version
@@ -22,6 +23,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,11 +61,13 @@ func main() {
 	var err error
 	switch cmd {
 	case "up":
-		err = run(args, true, true)
+		err = run(args, true)
 	case "print":
-		err = run(args, false, false)
+		err = run(args, false)
 	case "refresh":
-		err = run(args, true, true)
+		err = run(args, true)
+	case "next":
+		err = runNext(args)
 	case "down":
 		err = runDown(args)
 	case "status":
@@ -176,8 +180,8 @@ func (cf *commonFlags) mint() (string, error) {
 	return conf, nil
 }
 
-// run handles `up`, `refresh`, and `print`. write/bringUp are both false for print.
-func run(args []string, write, bringUp bool) error {
+// run handles `up`/`refresh` (apply=true) and `print` (apply=false).
+func run(args []string, apply bool) error {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
 	var cf commonFlags
 	registerCommon(fs, &cf)
@@ -188,35 +192,123 @@ func run(args []string, write, bringUp bool) error {
 		return err
 	}
 
-	conf, err := cf.mint()
-	if err != nil {
-		return err
-	}
-
-	if !write {
+	if !apply {
+		conf, err := cf.mint()
+		if err != nil {
+			return err
+		}
 		fmt.Print(conf)
 		if !strings.HasSuffix(conf, "\n") {
 			fmt.Println()
 		}
 		return nil
 	}
+	return applyRegion(&cf)
+}
 
+// applyRegion mints a config for cf.cfg.Region, writes it, brings the
+// interface up (replacing any current one), and records the region so `next`
+// and `status` know what is active.
+func applyRegion(cf *commonFlags) error {
+	conf, err := cf.mint()
+	if err != nil {
+		return err
+	}
 	path, err := writeConf(cf.cfg.Interface, conf)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("minted fresh config for region %q -> %s\n", cf.cfg.Region, path)
 
-	if bringUp {
-		// If the interface is already up, wg-quick up fails; take it down first.
-		// Quiet: a "not a WireGuard interface" message here is expected and noise.
-		_ = wgQuickQuiet("down", cf.cfg.Interface)
-		if err := wgQuick("up", cf.cfg.Interface); err != nil {
+	// If the interface is already up, wg-quick up fails; take it down first.
+	// Quiet: a "not a WireGuard interface" message here is expected and noise.
+	_ = wgQuickQuiet("down", cf.cfg.Interface)
+	if err := wgQuick("up", cf.cfg.Interface); err != nil {
+		return err
+	}
+	fmt.Printf("interface %s is up\n", cf.cfg.Interface)
+	recordRegion(cf.cfg.Interface, cf.cfg.Region)
+	return nil
+}
+
+// runNext switches to another region and applies it. It cycles the configured
+// `favorites` shortlist if present (unless --all), otherwise the full API
+// catalog; --random jumps to a random region instead of the next in order.
+func runNext(args []string) error {
+	fs := flag.NewFlagSet("next", flag.ExitOnError)
+	var cf commonFlags
+	registerCommon(fs, &cf)
+	var all, random bool
+	fs.BoolVar(&all, "all", false, "cycle the full API catalog even if favorites are configured")
+	fs.BoolVar(&random, "random", false, "pick a random region instead of the next one in order")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := cf.resolve(); err != nil {
+		return err
+	}
+
+	// Build the list of candidate region ids.
+	var source []string
+	useFavorites := !all && len(cf.cfg.Favorites) > 0
+	if useFavorites {
+		source = cf.cfg.Favorites
+	} else {
+		client, err := pia.New(cf.cfg.APIURL, cf.cfg.WANIP)
+		if err != nil {
 			return err
 		}
-		fmt.Printf("interface %s is up\n", cf.cfg.Interface)
+		regions, err := client.Regions(context.Background(), cf.token)
+		if err != nil {
+			return err
+		}
+		for _, r := range regions {
+			source = append(source, r.ID)
+		}
 	}
-	return nil
+	if len(source) == 0 {
+		return fmt.Errorf("no regions to cycle through")
+	}
+
+	current := readRegion(cf.cfg.Interface)
+	if current == "" {
+		current = cf.cfg.Region
+	}
+	next := chooseNext(source, current, random)
+	cf.cfg.Region = next
+
+	via := "full catalog"
+	if useFavorites {
+		via = "favorites"
+	}
+	if current != "" {
+		fmt.Printf("switching region: %s -> %s (%s)\n", current, next, via)
+	} else {
+		fmt.Printf("switching region: -> %s (%s)\n", next, via)
+	}
+	return applyRegion(&cf)
+}
+
+// chooseNext returns the region to switch to. In order mode it returns the
+// element after current (wrapping); if current is absent it returns the first.
+// In random mode it returns a random element, avoiding current when possible.
+func chooseNext(source []string, current string, random bool) string {
+	if random {
+		if len(source) == 1 {
+			return source[0]
+		}
+		for {
+			if r := source[rand.Intn(len(source))]; r != current {
+				return r
+			}
+		}
+	}
+	for i, r := range source {
+		if r == current {
+			return source[(i+1)%len(source)]
+		}
+	}
+	return source[0]
 }
 
 func runDown(args []string) error {
@@ -241,6 +333,9 @@ func runStatus(args []string) error {
 		fmt.Printf("config:    %s\n", p)
 	} else {
 		fmt.Printf("config:    (none found — run `wgss config`)\n")
+	}
+	if r := readRegion(cfg.Interface); r != "" {
+		fmt.Printf("region:    %s\n", r)
 	}
 	// `wg show <iface>` exits non-zero if the interface is absent/down.
 	out, err := exec.Command("wg", "show", cfg.Interface).CombinedOutput()
@@ -375,13 +470,43 @@ func wgQuickQuiet(action, iface string) error {
 	return exec.Command("wg-quick", action, iface).Run()
 }
 
+// stateDir holds the per-interface record of the active region (the minted wg
+// config does not embed it). Overridable for tests.
+var stateDir = "/var/lib/wg-supersimple"
+
+func regionStatePath(iface string) string {
+	return filepath.Join(stateDir, iface+".region")
+}
+
+// readRegion returns the recorded active region for iface, or "" if unknown.
+func readRegion(iface string) string {
+	b, err := os.ReadFile(regionStatePath(iface))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// recordRegion best-effort persists the active region; a failure only warns,
+// since the tunnel is already up and this is just bookkeeping for `next`.
+func recordRegion(iface, region string) {
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not record region state: %v\n", err)
+		return
+	}
+	if err := os.WriteFile(regionStatePath(iface), []byte(region+"\n"), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not record region state: %v\n", err)
+	}
+}
+
 func usage(w *os.File) {
 	fmt.Fprintf(w, `wgss %s — mint a fresh WireGuard config from the web API and apply it
 
 usage:
   wgss                    show status (same as "wgss status")
   wgss up      [flags]    mint a fresh config and bring the interface up
-  wgss refresh [flags]    re-mint and re-apply (configs are short-lived)
+  wgss refresh [flags]    re-mint and re-apply the SAME region (configs are short-lived)
+  wgss next    [flags]    switch to another region (favorites, else full catalog) and apply
   wgss down    [flags]    bring the interface down
   wgss status  [flags]    show interface state
   wgss regions [flags]    list selectable regions from the API (alias: list)
@@ -398,6 +523,10 @@ common flags:
   --token-file PATH   file holding the API bearer token
   --wan-ip IP         bind API requests to this source IP (re-mint while tunnel is up)
   --no-dns            strip DNS= lines from the minted config
+
+next flags:
+  --all               cycle the full API catalog even if favorites are set
+  --random            jump to a random region instead of the next in order
 
 the API token is read from (in order): $WG_SUPERSIMPLE_TOKEN,
 $WG_SUPERSIMPLE_TOKEN_FILE, --token-file, or token_file in the config.

@@ -61,7 +61,9 @@ The token is never written to argv, logs, or error messages.
 wgss                              # status (same as `wgss status`)
 sudo wgss up                      # mint for the configured region, bring up
 sudo wgss up --region de_germany-so
-sudo wgss refresh                 # re-mint and re-apply (configs are short-lived)
+sudo wgss refresh                 # re-mint and re-apply the SAME region
+sudo wgss next                    # switch to another region and apply
+sudo wgss next --random           # jump to a random region
 sudo wgss down                    # tear the interface down
 wgss status                       # show interface state
 wgss regions                      # list selectable regions from the API
@@ -78,6 +80,27 @@ wgss config                       # create a starter config if none exists
 wgss print --region de_germany-so > wg0.conf     # save it yourself
 wgss print --no-dns                               # without the DNS= line
 ```
+
+### Switching regions with `next`
+
+`wgss next` switches to another region and applies it. It cycles your
+configured **favorites** shortlist if you have one, otherwise the **full API
+catalog** (sorted):
+
+```toml
+# in config.toml
+favorites = "de_germany-so, swiss, us_california"
+```
+
+```sh
+sudo wgss next            # advance to the next region (wraps around)
+sudo wgss next --all      # cycle the full catalog even if favorites are set
+sudo wgss next --random   # pick a random region (avoids the current one)
+```
+
+The active region is remembered in `/var/lib/wg-supersimple/<iface>.region`
+(the minted wg config doesn't record it), so `next` knows where it is and
+`wgss status` shows it.
 
 ### Regions / locations
 

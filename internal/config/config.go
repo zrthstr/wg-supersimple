@@ -35,6 +35,10 @@ type Config struct {
 	// Use it when re-minting while a tunnel is already up, to keep the API
 	// call from being trapped inside the tunnel. Empty = OS default routing.
 	WANIP string
+	// Favorites is an optional shortlist of region ids that `wgss next` cycles
+	// through (in order, wrapping around). Empty = `next` cycles the full API
+	// catalog instead.
+	Favorites []string
 }
 
 // Default returns a Config pre-filled with sensible defaults.
@@ -104,6 +108,8 @@ func Load(path string) (Config, error) {
 			cfg.TokenFile = val
 		case "wan_ip":
 			cfg.WANIP = val
+		case "favorites":
+			cfg.Favorites = splitList(val)
 		default:
 			return cfg, fmt.Errorf("%s:%d: unknown key %q", path, line, key)
 		}
@@ -147,6 +153,17 @@ func Scaffold(path string) error {
 	return os.WriteFile(path, []byte(Template), 0o600)
 }
 
+func splitList(s string) []string {
+	fields := strings.FieldsFunc(unquote(s), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	out := make([]string, 0, len(fields))
+	for _, v := range fields {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func unquote(s string) string {
 	if len(s) >= 2 {
 		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
@@ -176,6 +193,10 @@ interface = "wg0"
 # Default region string sent to the API. Override per-run with --region.
 # Discover valid values with: wgss regions
 region = "de_germany-so"
+
+# Optional: shortlist that ` + "`wgss next`" + ` cycles through (in order). If unset,
+# ` + "`wgss next`" + ` cycles the full API catalog instead.
+# favorites = "de_germany-so, swiss, us_california"
 
 # Optional: path to a file containing the bearer token. Prefer an env var.
 # token_file = "/etc/wg-supersimple/token"
